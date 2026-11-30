@@ -1,4 +1,4 @@
-"""python -m sheetmusic <gui | bot | parts | a3> [options]"""
+"""python -m sheetmusic <gui | bot | parts | a3 | drive> [options]"""
 
 import sys
 
@@ -9,6 +9,7 @@ commands:
   bot     Telegram bot (needs the 'bot' extra; reads TELEGRAM_BOT_TOKEN)
   parts   split a PDF into score and instrument parts
   a3      A3 -> A4 split + contrast + rename
+  drive   upload split parts to Google Drive (Parti OFP / instrument / year / piece)
 
 'python -m sheetmusic <command> --help' shows the options of a command."""
 
@@ -28,6 +29,9 @@ def main(argv: list[str] | None = None) -> int:
     if command in ("parts", "a3"):
         from . import cli
         return (cli.parts_main if command == "parts" else cli.a3_main)(rest)
+    if command == "drive":
+        from . import cli
+        return cli.drive_main(rest)
     print(f"unknown command {command!r}\n\n{USAGE}", file=sys.stderr)
     return 2
 

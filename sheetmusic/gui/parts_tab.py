@@ -16,6 +16,7 @@ from ..parts import (
     DELETE, NEW_PART, Section, analyze, apply_move, coverage, export_sections, format_ranges, halved_path, landscape_pages,
     merge_with_next, parse_pages, ranges, split_landscape, split_section, unassigned_pages,
 )
+from .drive_flow import DriveFlow
 from .groupmap import MapView
 from .jobs import Jobs
 from .preview import PreviewPane
@@ -26,11 +27,13 @@ class PartsTab(QWidget):
     def __init__(self, jobs: Jobs):
         super().__init__()
         self.jobs = jobs
+        self.drive = DriveFlow(self)
         self.sections: list[Section] = []
         self.npages = 0
         self._loading = False
         self._undo: list[tuple[list[tuple], set[int]]] = []
         self.deleted: set[int] = set()              # pages removed on purpose (blank, unused): not exported, not "missing"
+        self._files: list[Path] = []                # the PDFs of the last export: what "Upload to Drive" sends
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 14, 18, 14)
@@ -139,6 +142,10 @@ class PartsTab(QWidget):
         self.export_btn = button("Export PDFs", self.export, primary=True)
         self.export_btn.setEnabled(False)
         row.addWidget(self.export_btn)
+        self.drive_btn = button("Upload to Drive…", self.upload_to_drive)
+        self.drive_btn.setToolTip("Put the exported parts in Parti OFP / <instrument> / <year> / <piece> on Google Drive")
+        self.drive_btn.setEnabled(False)
+        row.addWidget(self.drive_btn)
         cl.addLayout(row)
         self.status = QLabel("Choose a PDF and press Analyze.", objectName="muted")
         cl.addWidget(self.status)
@@ -194,6 +201,8 @@ class PartsTab(QWidget):
         self.map.set_data("", [], 0)
         self.analyze_btn.setEnabled(False)
         self.export_btn.setEnabled(False)
+        self.drive_btn.setEnabled(False)
+        self._files = []
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
 
@@ -468,6 +477,12 @@ class PartsTab(QWidget):
 
     def exported(self, files):
         self.export_btn.setEnabled(True)
+        self._files = list(files)
+        self.drive_btn.setEnabled(bool(files))
         self.status.setText(f"Wrote {len(files)} PDFs to {files[0].parent if files else ''}")
         if files:
             open_folder(files[0].parent)
+
+    # ---- Google Drive
+    def upload_to_drive(self):
+        self.drive.start(list(self._files), self.title.text().strip() or None)

@@ -134,3 +134,83 @@ def a3_main(argv: list[str] | None = None) -> int:
 
     print(f"done: {len(jobs) - failed} ok, {failed} failed")
     return 1 if failed else 0
+
+
+DRIVE_HELP = """Upload split parts to the band's Google Drive:
+    Parti OFP / <N.Instrument> / <year> / <Piece> / <Piece - Part>.pdf
+Every part goes to the folder of its instrument family (Bb Bass Clarinet 2 -> 4.Clarinetto); missing year and
+piece folders are created, files that are already there are left alone. Parts without a folder (the score, ...)
+are listed and skipped.
+
+Examples:
+    python -m sheetmusic drive login                          # once: browser consent, token is saved
+    python -m sheetmusic drive upload set_parts/ --year 2025 --dry-run
+    python -m sheetmusic drive upload set_parts/ --year 2025  # asks before uploading
+    python -m sheetmusic drive upload a.pdf b.pdf --year 2025 --title "Evita" -y
+    python -m sheetmusic drive upload set_parts/ --year 2025 --assign "Double Bass=Tuba"
+"""
+
+
+def drive_main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="sheetmusic drive", description=DRIVE_HELP,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="action", required=True)
+    for name, text in (("login", "sign in to Google and save the token"),
+                       ("upload", "upload split parts")):
+        s = sub.add_parser(name, help=text)
+        s.add_argument("--client-secret", type=Path, help="OAuth client JSON (default: see README)")
+        s.add_argument("--root", default="Parti OFP", help="name of the top folder (default: Parti OFP)")
+        s.add_argument("--root-id", help="Drive id of the top folder, when the name is not unique")
+        if name == "upload":
+            s.add_argument("input", type=Path, nargs="+", help="PDF files and/or directories of PDFs "
+                           '(named "<Title> - <Part>.pdf", as the parts tool writes them)')
+            s.add_argument("--year", required=True, help="year folder to put the pieces in, e.g. 2025")
+            s.add_argument("--title", help="piece folder name for all files (default: from the file names)")
+            s.add_argument("--assign", action="append", default=[], metavar="PART=FOLDER",
+                           help='send a part to an instrument folder, e.g. "Double Bass=Tuba" (repeatable)')
+            s.add_argument("--overwrite", action="store_true", help="replace files that are already on Drive")
+            s.add_argument("--dry-run", action="store_true", help="only show what would happen")
+            s.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation")
+    args = p.parse_args(argv)
+
+    from . import drive as gd
+    from .drive import client
+    try:
+        creds = client.credentials(args.client_secret)
+        if args.action == "login":
+            print(f"signed in; token saved in {client.TOKEN_PATH}")
+            return 0
+        files = gd.pdfs_in(args.input)
+        missing = [f for f in files if not f.is_file()]
+        if missing or not files:
+            print(f"error: {missing[0] if missing else args.input} not found / no PDF files", file=sys.stderr)
+            return 1
+        assign = dict(a.split("=", 1) for a in args.assign if "=" in a)
+        if len(assign) != len(args.assign):
+            print("error: --assign needs PART=FOLDER", file=sys.stderr)
+            return 1
+        drv = client.Drive(creds)
+        root = gd.find_root(drv, args.root, args.root_id)
+        res = gd.Resolver(drv)
+        todo = gd.plan(drv, files, args.year, root, args.title, assign, res)
+        print(gd.summary(todo))
+        n = sum(e.state == gd.upload.NEW for e in todo.entries)
+        if args.dry_run or not (n or args.overwrite):
+            return 0
+        if not args.yes and (not sys.stdin.isatty() or input("Upload? [y/N] ").strip().lower() not in ("y", "yes")):
+            print("nothing uploaded")
+            return 0
+        results = gd.execute(drv, todo, args.overwrite,
+                             lambda i, total, e: print(f"[{i}/{total}] {e.path.name} ...", flush=True), res)
+    except (client.DriveUnavailable, gd.DriveLayoutError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:     # Google API errors carry their message as JSON
+        print(f"error: {client.describe_http_error(exc)}", file=sys.stderr)
+        return 1
+    failed = [r for r in results if r[1].startswith("FAILED")]
+    for e, outcome in results:
+        if outcome.startswith("FAILED") or outcome in ("uploaded", "replaced"):
+            print(f"  {outcome}: {e.target}/{e.path.name}")
+    print(f"done: {sum(o in ('uploaded', 'replaced') for _, o in results)} uploaded, {len(failed)} failed")
+    return 1 if failed else 0

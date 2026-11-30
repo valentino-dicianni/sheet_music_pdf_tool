@@ -11,6 +11,7 @@ from .a3_tab import A3Tab
 from .jobs import Jobs
 from .parts_tab import PartsTab
 from .theme import apply_theme
+from .zip_tab import ZipTab
 
 
 class MainWindow(QMainWindow):
@@ -23,7 +24,9 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget(documentMode=True)
         self.parts = PartsTab(self.jobs)
         self.a3 = A3Tab(self.jobs)
+        self.zip = ZipTab(self.jobs)
         self.tabs.addTab(self.parts, "Score && Parts")
+        self.tabs.addTab(self.zip, "ZIP → Drive")
         self.tabs.addTab(self.a3, "A3 → A4")
         self.setCentralWidget(self.tabs)
         self.jobs.idle.connect(self.parts.preview.resume)
@@ -39,6 +42,8 @@ class MainWindow(QMainWindow):
         path = Path(urls[0])
         if self.tabs.currentWidget() is self.parts and path.suffix.lower() == ".pdf":
             self.parts.set_input(str(path))
+        elif self.tabs.currentWidget() is self.zip and path.suffix.lower() == ".zip":
+            self.zip.set_input(str(path))
         elif self.tabs.currentWidget() is self.a3:
             self.a3.set_input(str(path))
 

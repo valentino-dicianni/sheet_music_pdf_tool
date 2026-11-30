@@ -10,7 +10,7 @@ Tools for scanned band / orchestra sets:
 ## Setup
 ```bash
 sudo apt install tesseract-ocr          # OCR (macOS: brew install tesseract)
-pip install -e ".[gui,bot]"             # or just ".[gui]" / ".[bot]"; add ",dev" for the tests
+pip install -e ".[gui,bot,drive]"       # or just ".[gui]" / ".[bot]"; add ",dev" for the tests
 ```
 
 ## Desktop app
@@ -28,6 +28,29 @@ page in the wrong part.
 * right-click a page for "Move to…" / "Delete"; edit a part's name in its header; **Ctrl+Z** undoes any edit
 * the preview on the right shows the selected part's pages in output order
 * **List** is the table view (edit names and page ranges such as `33-36, 40`; merge / split / delete)
+
+*ZIP → Drive* is for sets that are **already one PDF per part**: pick (or drop) the ZIP → Analyze. PDFs with landscape (A3)
+pages are halved, the piece title and each part's instrument are found, and a table shows file, instrument, Drive folder and
+pages. Names come from the file name when it reads `<Title> - <Instrument>.pdf` (a leading number such as `06 ` and `♭` are
+cleaned: `06 FLIGHT - B♭ Clarinet 1.pdf` → `Flight - Bb Clarinet 1.pdf`); a PDF whose file name says nothing is read with OCR.
+Double-click an instrument to correct it (the folder follows), then *Export PDFs* and/or **Upload to Drive…**
+(it exports first if needed). Split ZIPs (`.z01`, `.001`) must be joined first.
+
+## Upload to Google Drive
+After splitting, the parts can go straight to the band's Drive, into
+`Parti OFP / <N.Instrument> / <year> / <Piece> / <Piece - Part>.pdf`. Every part is sent to the folder of its family
+(`Bb Bass Clarinet 2` → `4.Clarinetto`, `Bass Trombone` → `8.Trombone`, `English Horn` → `2.Oboe`, `Baritone` → `9.Euphonium`);
+missing year and piece folders are created, files already on Drive are left alone (`--overwrite` replaces them). Parts that fit
+no folder (the score, strings, harp) are listed and skipped; send one anyway with `--assign "Double Bass=Tuba"`.
+The rules are in `sheetmusic/drive/groups.py`.
+
+* Setup: `pip install -e ".[drive]"`, then save the OAuth *Desktop app* client JSON of the Google Cloud project as
+  `~/.config/sheetmusic/client_secret.json` (or set `GOOGLE_CLIENT_SECRET`, or use `--client-secret`; a `client_secret*.json`
+  in `assets/` is found too and is git-ignored). `python -m sheetmusic drive login` opens the browser once; the token is saved in
+  `~/.config/sheetmusic/drive_token.json`. The app asks for full Drive access because the folders were not created by it.
+* Desktop app: *Export PDFs*, then **Upload to Drive…** → year → a preview of every file and folder → *Upload*.
+* Command line: `python -m sheetmusic drive upload set_parts/ --year 2025 --dry-run`, then without `--dry-run`
+  (it shows the plan and asks before uploading; `-y` skips the question).
 
 ## Telegram bot
 Send the bot a PDF and pick: split into instruments (ZIP), A3 → A4 only, or A3 → A4 + better contrast
@@ -89,9 +112,11 @@ sheetmusic/
     sectioning.py                    PageInfo list -> named sections
     editing.py                       manual changes as pure functions (move_pages, merge, split, ...)
     pdfio.py                         halve landscape pages, write one PDF per section
+    bundle.py                        a ZIP of already split parts: unpack, halve, name
   bot/   jobs.py (blocking runners)  app.py (Telegram handlers)
-  gui/   theme · jobs · preview · thumbs · groupmap (map, drag & drop) · parts_tab · a3_tab · main_window
-  cli.py  __main__.py              python -m sheetmusic gui | bot | parts | a3
+  gui/   theme · jobs · preview · thumbs · groupmap (map, drag & drop) · parts_tab · zip_tab · a3_tab · drive_flow · main_window
+  drive/ groups (part -> instrument folder) · upload (plan / execute) · client (OAuth + Drive calls)
+  cli.py  __main__.py              python -m sheetmusic gui | bot | parts | a3 | drive
 tests/                             pytest, synthetic PDFs only (no OCR / display needed)
 ```
 The dependency rule: `parts`, `a3` and the helpers know nothing about the GUI or the bot; the GUI and the bot only

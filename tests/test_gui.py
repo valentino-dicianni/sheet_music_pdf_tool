@@ -332,3 +332,85 @@ def test_deleting_keeps_the_view_where_it_was(app, long_tab):
     wait(app, 1.0)
     assert 5 * 12 + 3 in tab.deleted
     assert abs(tab.map.area.verticalScrollBar().value() - before) <= 2, "the view jumped after deleting"
+
+
+def test_upload_to_drive_flow_is_driven_by_the_exported_files(app, tab, tmp_path, monkeypatch):
+    """The button needs an export; it plans first, uploads nothing until the dialog says so."""
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+    from sheetmusic import drive as gd
+    from tests.test_drive import FakeDrive
+
+    assert not tab.drive_btn.isEnabled()
+    pdf = tmp_path / "Evita - Bb Clarinet 1.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    tab.exported([pdf])
+    assert tab.drive_btn.isEnabled()
+
+    fake = FakeDrive()
+    monkeypatch.setattr("sheetmusic.drive.client.Drive", lambda creds: fake)
+    monkeypatch.setattr("sheetmusic.drive.client.credentials", lambda *a: None)
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("2025", True)))
+    answers = iter([QMessageBox.Cancel, QMessageBox.Ok])
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: next(answers))
+
+    tab.upload_to_drive()
+    deadline = time.time() + 5
+    while tab.jobs.busy and time.time() < deadline:
+        wait(app, 0.02)
+    assert fake.uploads == []                      # first answer: cancel
+
+    tab.upload_to_drive()
+    deadline = time.time() + 5
+    while (tab.jobs.busy or not fake.uploads) and time.time() < deadline:
+        wait(app, 0.02)
+    wait(app, 0.1)
+    assert [n for _, n, _ in fake.uploads] == ["Evita - Bb Clarinet 1.pdf"]
+    assert tab.drive_btn.isEnabled() and "Uploaded 1 file" in tab.status.text()
+
+
+def test_zip_tab_reads_a_zip_and_uploads_it(app, tmp_path, make_pdf, monkeypatch):
+    import zipfile
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+    from sheetmusic.gui.zip_tab import FOLDER, PART, SAVED, ZipTab
+    from tests.test_drive import FakeDrive
+
+    z = tmp_path / "flight.zip"
+    pdf = make_pdf([(100, 140)], name="p.pdf").read_bytes()
+    with zipfile.ZipFile(z, "w") as zf:
+        for n in ("00 FLIGHT - Score", "01 FLIGHT - B♭ Clarinet 1", "02 FLIGHT - String Bass"):
+            zf.writestr(f"{n}.pdf", pdf)
+    tab = ZipTab(Jobs())
+    tab.show()
+    tab.set_input(str(z))
+    assert tab.output.text() == str(tmp_path / "flight_parts")
+    tab.analyze()
+    deadline = time.time() + 10
+    while (tab.jobs.busy or not tab.items) and time.time() < deadline:
+        wait(app, 0.02)
+    wait(app, 0.1)
+    assert tab.title.text() == "Flight"
+    assert [tab.table.item(r, PART).text() for r in range(3)] == ["Score", "Bb Clarinet 1", "String Bass"]
+    assert [tab.table.item(r, FOLDER).text() for r in range(3)] == ["—", "Clarinetto", "—"]
+    tab.table.item(2, PART).setText("Tuba")                       # a correction updates the folder
+    assert tab.table.item(2, FOLDER).text() == "Tuba"
+    assert tab.table.item(1, SAVED).text() == "Flight - Bb Clarinet 1.pdf"
+    tab.title.setText("Flight (arr. Smith)")                      # a new general title renames every row at once
+    assert [tab.table.item(r, SAVED).text() for r in (0, 2)] == ["Flight (arr. Smith) - Score.pdf", "Flight (arr. Smith) - Tuba.pdf"]
+    tab.title.setText("Flight")
+    tab.title.textEdited.emit("Flight")
+    assert tab.drive_btn.isEnabled()
+
+    fake = FakeDrive()
+    monkeypatch.setattr("sheetmusic.drive.client.Drive", lambda creds: fake)
+    monkeypatch.setattr("sheetmusic.drive.client.credentials", lambda *a: None)
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("2025", True)))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Ok)
+    tab.upload_to_drive()                                         # exports first, then plans, then uploads
+    deadline = time.time() + 10
+    while (tab.jobs.busy or len(fake.uploads) < 2) and time.time() < deadline:
+        wait(app, 0.02)
+    wait(app, 0.1)
+    assert sorted(n for _, n, _ in fake.uploads) == ["Flight - Bb Clarinet 1.pdf", "Flight - Tuba.pdf"]
+    assert sorted(p.name for p in (tmp_path / "flight_parts").iterdir()) == [
+        "Flight - Bb Clarinet 1.pdf", "Flight - Score.pdf", "Flight - Tuba.pdf"]
+    assert "Uploaded 2 files" in tab.status.text()

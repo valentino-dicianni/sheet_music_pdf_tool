@@ -1,2 +1,2 @@
 # Everything for local use (the dependencies are declared in pyproject.toml)
--e .[gui,bot]
+-e .[gui,bot,drive]

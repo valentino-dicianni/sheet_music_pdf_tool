@@ -5,3 +5,7 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
+
+# Google OAuth client secret and tokens: never commit
+assets/client_secret*.json
+*token*.json
