@@ -334,45 +334,173 @@ def test_deleting_keeps_the_view_where_it_was(app, long_tab):
     assert abs(tab.map.area.verticalScrollBar().value() - before) <= 2, "the view jumped after deleting"
 
 
-def test_upload_to_drive_flow_is_driven_by_the_exported_files(app, tab, tmp_path, monkeypatch):
-    """The button needs an export; it plans first, uploads nothing until the dialog says so."""
-    from PySide6.QtWidgets import QInputDialog, QMessageBox
-    from sheetmusic import drive as gd
-    from tests.test_drive import FakeDrive
+def until(app, condition, seconds=10):
+    deadline = time.time() + seconds
+    while not condition() and time.time() < deadline:
+        wait(app, 0.02)
+    wait(app, 0.1)
+    assert condition()
 
+
+def fake_drive(monkeypatch, fake=None):
+    from tests.test_drive import FakeDrive
+    fake = fake or FakeDrive()
+    monkeypatch.setattr("sheetmusic.drive.client.Drive", lambda creds: fake)
+    monkeypatch.setattr("sheetmusic.drive.client.credentials", lambda *a, **k: None)
+    return fake
+
+
+def open_upload(app, tab):
+    tab.upload_to_drive()
+    until(app, lambda: tab.drive.dialog is not None and tab.drive.dialog.state in ("ready", "failed"))
+    return tab.drive.dialog
+
+
+def rows(tree, kind=None):
+    from PySide6.QtWidgets import QTreeWidgetItemIterator
+    it = QTreeWidgetItemIterator(tree)
+    out = []
+    while it.value():
+        if kind is None or tree._data(it.value())["kind"] == kind:
+            out.append(it.value())
+        it += 1
+    return out
+
+
+def row(tree, key):
+    return next(r for r in rows(tree) if tree._data(r)["key"] == key)
+
+
+def tree_drop(app, tree, source, target):
+    """Drag `source` onto `target` with the events Qt would deliver."""
+    tree.clearSelection()
+    source.setSelected(True)
+    tree._dragged = tree.selected_entries()
+    data = QMimeData()
+    data.setData("application/x-sheetmusic-drive-files", json.dumps(tree._dragged).encode())
+    tree.scrollToItem(target)
+    wait(app, 0.05)
+    pos = tree.visualItemRect(target).center()
+
+    class Drop(QDropEvent):
+        def source(self):
+            return tree
+    tree.dropEvent(Drop(QPointF(pos), Qt.MoveAction, data, Qt.LeftButton, Qt.NoModifier))
+    wait(app, 0.2)
+
+
+@pytest.fixture
+def exported(tab, tmp_path):
+    files = [tmp_path / f"Evita - {n}.pdf" for n in ("Bb Clarinet 1", "Score")]
+    for f in files:
+        f.write_bytes(b"%PDF-1.4")
+    tab.exported(files)
+    return files
+
+
+def test_upload_to_drive_flow_is_driven_by_the_exported_files(app, tab, tmp_path, monkeypatch):
+    """The button needs an export; the window plans first and uploads nothing until "Upload" is pressed."""
     assert not tab.drive_btn.isEnabled()
     pdf = tmp_path / "Evita - Bb Clarinet 1.pdf"
     pdf.write_bytes(b"%PDF-1.4")
     tab.exported([pdf])
     assert tab.drive_btn.isEnabled()
+    fake = fake_drive(monkeypatch)
 
-    fake = FakeDrive()
-    monkeypatch.setattr("sheetmusic.drive.client.Drive", lambda creds: fake)
-    monkeypatch.setattr("sheetmusic.drive.client.credentials", lambda *a: None)
-    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("2025", True)))
-    answers = iter([QMessageBox.Cancel, QMessageBox.Ok])
-    monkeypatch.setattr(QMessageBox, "exec", lambda self: next(answers))
+    dialog = open_upload(app, tab)
+    assert dialog.upload_btn.text() == "Upload 1 file"
+    dialog.reject()
+    wait(app, 0.1)
+    assert fake.uploads == [] and tab.drive_btn.isEnabled() and tab.status.text() == "Nothing uploaded."
 
-    tab.upload_to_drive()
-    deadline = time.time() + 5
-    while tab.jobs.busy and time.time() < deadline:
-        wait(app, 0.02)
-    assert fake.uploads == []                      # first answer: cancel
-
-    tab.upload_to_drive()
-    deadline = time.time() + 5
-    while (tab.jobs.busy or not fake.uploads) and time.time() < deadline:
-        wait(app, 0.02)
+    dialog = open_upload(app, tab)
+    dialog.upload()
+    until(app, lambda: dialog.state == "done")
+    dialog.reject()
     wait(app, 0.1)
     assert [n for _, n, _ in fake.uploads] == ["Evita - Bb Clarinet 1.pdf"]
     assert tab.drive_btn.isEnabled() and "Uploaded 1 file" in tab.status.text()
 
 
+def test_dragging_in_the_drive_tree_changes_the_upload(app, tab, exported, monkeypatch):
+    fake = fake_drive(monkeypatch)
+    dialog = open_upload(app, tab)
+    tree = dialog.tree
+    year = dialog.plan.year
+    score = next(r for r in rows(tree, "file") if r.text(0) == "Evita - Score.pdf")
+    assert score.parent().text(0) == "Not uploaded"
+
+    tree_drop(app, tree, score, row(tree, "1.Flauto"))                     # a skipped file gets a folder
+    clarinet = row(tree, "4.Clarinetto/evita")
+    tree_drop(app, tree, clarinet, row(tree, "5.Sax"))                     # a whole piece folder moves
+    assert {(e.folder, e.state) for e in dialog.plan.entries} == {("1.Flauto", "new"), ("5.Sax", "new")}
+    assert dialog.upload_btn.text() == "Upload 2 files"
+
+    dialog.undo()
+    assert dialog.plan.entries[0].folder == "4.Clarinetto"
+    tree_drop(app, tree, row(tree, "4.Clarinetto/evita"), row(tree, "out"))
+    assert dialog.upload_btn.text() == "Upload 1 file"
+
+    row(tree, "1.Flauto/evita").setText(0, "Evita Suite")             # rename the new piece folder
+    wait(app, 0.2)
+    dialog.upload()
+    until(app, lambda: dialog.state == "done")
+    assert [fake.path_of(p) + "/" + n for p, n, _ in fake.uploads] == [
+        f"Parti OFP/1.Flauto/{year}/Evita Suite/Evita - Score.pdf"]
+
+
+def test_dragged_drive_files_follow_the_cursor_and_flash_where_they_land(app, tab, exported, monkeypatch):
+    from sheetmusic.gui.ghost import FileGhost
+    fake_drive(monkeypatch)
+    dialog = open_upload(app, tab)
+    tree = dialog.tree
+    score = next(r for r in rows(tree, "file") if r.text(0) == "Evita - Score.pdf")
+    tree.lift(tree.entries_under(score), QPoint(100, 100))
+    assert dialog.findChild(FileGhost).isVisible() and tree._lifted == set(tree.entries_under(score))
+    target = row(tree, "1.Flauto")
+    tree._aim(target)
+    wait(app, 0.4)
+    assert tree._glow > 0.9 and abs(tree._outline.top() - tree._row_rect(target).top()) < 1
+    tree._end_drag()
+    wait(app, 0.4)
+    assert dialog.findChild(FileGhost) is None and not tree._lifted
+
+    target.setExpanded(False)
+    tree_drop(app, tree, score, target)
+    assert [i.text(0) for i in tree._landed] == ["Evita - Score.pdf"] and row(tree, "1.Flauto").isExpanded()
+    wait(app, 2.0)
+    assert not tree._landed and not tree._frame.isActive()
+    dialog.reject()
+
+
+def test_changing_the_year_rereads_drive(app, tab, exported, monkeypatch):
+    from tests.test_drive import FakeDrive
+    fake_drive(monkeypatch, FakeDrive(with_year="1999"))
+    dialog = open_upload(app, tab)
+    assert dialog.plan.entries[0].new_year
+    dialog.year.setText("1999")
+    dialog.year_changed()
+    until(app, lambda: dialog.state == "ready")
+    assert dialog.plan.year == "1999" and not dialog.plan.entries[0].new_year
+    dialog.reject()
+
+
+def test_a_failed_connection_is_explained_and_can_be_retried(app, tab, exported, monkeypatch):
+    fake = fake_drive(monkeypatch)
+    real = fake.root_folders
+    fake.root_folders = lambda name: []
+    dialog = open_upload(app, tab)
+    assert dialog.state == "failed" and "Parti OFP" in dialog.detail.text()
+    assert dialog.steps[1].text().startswith("✕") and not dialog.upload_btn.isEnabled()
+    fake.root_folders = real
+    dialog.connect_drive()
+    until(app, lambda: dialog.state == "ready")
+    dialog.reject()
+
+
 def test_zip_tab_reads_a_zip_and_uploads_it(app, tmp_path, make_pdf, monkeypatch):
     import zipfile
-    from PySide6.QtWidgets import QInputDialog, QMessageBox
     from sheetmusic.gui.zip_tab import FOLDER, PART, SAVED, ZipTab
-    from tests.test_drive import FakeDrive
 
     z = tmp_path / "flight.zip"
     pdf = make_pdf([(100, 140)], name="p.pdf").read_bytes()
@@ -400,15 +528,11 @@ def test_zip_tab_reads_a_zip_and_uploads_it(app, tmp_path, make_pdf, monkeypatch
     tab.title.textEdited.emit("Flight")
     assert tab.drive_btn.isEnabled()
 
-    fake = FakeDrive()
-    monkeypatch.setattr("sheetmusic.drive.client.Drive", lambda creds: fake)
-    monkeypatch.setattr("sheetmusic.drive.client.credentials", lambda *a: None)
-    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("2025", True)))
-    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Ok)
-    tab.upload_to_drive()                                         # exports first, then plans, then uploads
-    deadline = time.time() + 10
-    while (tab.jobs.busy or len(fake.uploads) < 2) and time.time() < deadline:
-        wait(app, 0.02)
+    fake = fake_drive(monkeypatch)
+    dialog = open_upload(app, tab)                                # exports first, then opens the preview
+    dialog.upload()
+    until(app, lambda: dialog.state == "done")
+    dialog.reject()
     wait(app, 0.1)
     assert sorted(n for _, n, _ in fake.uploads) == ["Flight - Bb Clarinet 1.pdf", "Flight - Tuba.pdf"]
     assert sorted(p.name for p in (tmp_path / "flight_parts").iterdir()) == [

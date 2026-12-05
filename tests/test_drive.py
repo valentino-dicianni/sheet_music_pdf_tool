@@ -42,9 +42,10 @@ class FakeDrive:
     def create_folder(self, parent_id, name):
         return self._add(name, parent_id, True)
 
-    def upload(self, parent_id, path, replace_id=None):
-        self.uploads.append((parent_id, path.name, replace_id))
-        return {"id": replace_id, "name": path.name} if replace_id else self._add(path.name, parent_id, False)
+    def upload(self, parent_id, path, replace_id=None, name=None):
+        name = name or path.name
+        self.uploads.append((parent_id, name, replace_id))
+        return {"id": replace_id, "name": name} if replace_id else self._add(name, parent_id, False)
 
     def path_of(self, node_id):
         parts = []
@@ -162,7 +163,63 @@ def test_find_root_errors():
 def test_failed_upload_does_not_stop_the_rest(parts_dir):
     drv = FakeDrive()
     real = drv.upload
-    drv.upload = lambda parent, path, replace_id=None: (_ for _ in ()).throw(OSError("boom")) if "Clarinet 1" in path.name else real(parent, path, replace_id)
+    drv.upload = lambda parent, path, replace_id=None, name=None: (_ for _ in ()).throw(OSError("boom")) if "Clarinet 1" in path.name else real(parent, path, replace_id, name)
     p = gd.plan(drv, [parts_dir / "Evita - Bb Clarinet 1.pdf", parts_dir / "Evita - Bb Clarinet 2.pdf"], "2025", gd.find_root(drv))
     outcomes = [o for _, o in gd.execute(drv, p)]
     assert outcomes == ["FAILED: boom", "uploaded"]
+
+
+def entry(p, part):
+    return next(e for e in p.entries if e.part == part)
+
+
+def test_moving_files_by_hand_changes_where_they_are_uploaded(parts_dir):
+    drv = FakeDrive()
+    res = gd.Resolver(drv)
+    p = gd.plan(drv, gd.pdfs_in([parts_dir]), "2025", gd.find_root(drv), res=res)
+    gd.move([entry(p, "Double Bass")], "10.Tuba")                       # a skipped part is sent somewhere
+    gd.move([entry(p, "Bb Clarinet 2")], "5.Sax", "Evita Extra")        # another instrument and piece folder
+    gd.move([entry(p, "F Horn 1")], None)                               # left out
+    entry(p, "Bb Clarinet 1").name = "Evita - Solo.pdf"
+    gd.refresh(res, p)
+    assert entry(p, "Double Bass").state == "new" and entry(p, "F Horn 1").note == gd.LEFT_OUT
+    assert drv.uploads == [] and len(drv.nodes) == 13
+    gd.execute(drv, p, res=res)
+    where = {drv.path_of(parent) + "/" + name for parent, name, _ in drv.uploads}
+    assert "Parti OFP/10.Tuba/2025/Evita/Evita - Double Bass.pdf" in where
+    assert "Parti OFP/5.Sax/2025/Evita Extra/Evita - Bb Clarinet 2.pdf" in where
+    assert "Parti OFP/4.Clarinetto/2025/Evita/Evita - Solo.pdf" in where
+    assert not any("Horn" in w for w in where)
+
+
+def test_two_files_with_one_name_clash(parts_dir):
+    drv = FakeDrive()
+    res = gd.Resolver(drv)
+    p = gd.plan(drv, [parts_dir / "Evita - Bb Clarinet 1.pdf", parts_dir / "Evita - Bb Clarinet 2.pdf"], "2025",
+                gd.find_root(drv), res=res)
+    p.entries[1].name = p.entries[0].name
+    gd.refresh(res, p)
+    assert [e.state for e in p.entries] == ["new", "clash"]
+    assert [o.split(":")[0] for _, o in gd.execute(drv, p, res=res)] == ["uploaded", "skipped"]
+
+
+def test_moving_onto_an_existing_piece_asks_for_its_content(parts_dir):
+    drv = FakeDrive(with_year="2025")
+    path = parts_dir / "Evita - Bb Clarinet 1.pdf"
+    gd.execute(drv, gd.plan(drv, [path], "2025", gd.find_root(drv)))
+    res = gd.Resolver(drv)
+    root = gd.find_root(drv)
+    gd.survey(res, root, "2025")
+    p = gd.plan(drv, [path], "2025", root, title="Other", res=res)
+    assert p.entries[0].state == "new" and gd.unread(res, p) == []
+    gd.move(p.entries, "4.Clarinetto", "Evita")
+    assert len(gd.unread(res, p)) == 1
+    gd.refresh(res, p)
+    assert p.entries[0].state == "exists" and gd.unread(res, p) == []
+
+
+def test_stopping_leaves_the_remaining_files(parts_dir):
+    drv = FakeDrive()
+    p = gd.plan(drv, gd.pdfs_in([parts_dir]), "2025", gd.find_root(drv))
+    outcomes = [o for _, o in gd.execute(drv, p, stop=lambda: bool(drv.uploads))]
+    assert len(drv.uploads) == 1 and outcomes.count("skipped: stopped") == 4

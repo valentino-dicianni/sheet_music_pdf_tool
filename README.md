@@ -48,7 +48,11 @@ The rules are in `sheetmusic/drive/groups.py`.
   `~/.config/sheetmusic/client_secret.json` (or set `GOOGLE_CLIENT_SECRET`, or use `--client-secret`; a `client_secret*.json`
   in `assets/` is found too and is git-ignored). `python -m sheetmusic drive login` opens the browser once; the token is saved in
   `~/.config/sheetmusic/drive_token.json`. The app asks for full Drive access because the folders were not created by it.
-* Desktop app: *Export PDFs*, then **Upload to Drive…** → year → a preview of every file and folder → *Upload*.
+* Desktop app: *Export PDFs*, then **Upload to Drive…**. The window shows each step of connecting (sign-in, finding the
+  top folder, reading the instrument folders); a browser sign-in can be cancelled, reopened or its link copied, and a
+  failure says why and can be retried. Then the folder tree shows where every file will go. Drag files or piece folders
+  onto another folder (or onto *Not uploaded*), double-click to rename a file or a new folder, right-click for the same
+  without dragging, Ctrl+Z undoes. Nothing changes on Drive until *Upload*.
 * Command line: `python -m sheetmusic drive upload set_parts/ --year 2025 --dry-run`, then without `--dry-run`
   (it shows the plan and asks before uploading; `-y` skips the question).
 
@@ -114,7 +118,7 @@ sheetmusic/
     pdfio.py                         halve landscape pages, write one PDF per section
     bundle.py                        a ZIP of already split parts: unpack, halve, name
   bot/   jobs.py (blocking runners)  app.py (Telegram handlers)
-  gui/   theme · jobs · preview · thumbs · groupmap (map, drag & drop) · parts_tab · zip_tab · a3_tab · drive_flow · main_window
+  gui/   theme · jobs · preview · thumbs · ghost · groupmap (map, drag & drop) · parts_tab · zip_tab · a3_tab · drive_flow / drive_dialog / drive_tree · main_window
   drive/ groups (part -> instrument folder) · upload (plan / execute) · client (OAuth + Drive calls)
   cli.py  __main__.py              python -m sheetmusic gui | bot | parts | a3 | drive
 tests/                             pytest, synthetic PDFs only (no OCR / display needed)

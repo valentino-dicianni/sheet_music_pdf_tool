@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..parts import DELETE, NEW_PART, coverage
+from .ghost import PageGhost, fit_pixmap
 from .jobs import Jobs
 from .theme import ACCENT, DANGER, OK, WARN
 from .thumbs import THUMB_H, THUMB_W, ThumbCache
@@ -26,17 +27,6 @@ PAGES_MIME = "application/x-sheetmusic-pages"
 
 def _pages_from(mime: QMimeData) -> list[int]:
     return [int(p) for p in json.loads(bytes(mime.data(PAGES_MIME)).decode())]
-
-
-def _fit(pix: QPixmap, box: QRectF) -> QRectF:
-    """`pix`'s rectangle scaled to fit in `box` (keeping its aspect), centered."""
-    size = pix.deviceIndependentSize()
-    k = min(box.width() / max(size.width(), 1), box.height() / max(size.height(), 1))
-    r = QRectF(0, 0, size.width() * k, size.height() * k)
-    r.moveCenter(box.center())
-    return r
-
-
 
 
 class OverviewStrip(QWidget):
@@ -78,107 +68,6 @@ class OverviewStrip(QWidget):
         i = self._page_at(ev.position().x())
         if i is not None:
             self.clicked.emit(i)
-
-
-class DragGhost(QWidget):
-    """The pages being dragged, drawn under the cursor inside the window: a small fanned stack of thumbnails with a
-    count badge that pops in, trails the cursor and tilts with its motion. (Compositors such as GNOME on Wayland do
-    not show the drag pixmap of a QDrag, so the app draws its own.) It follows the drag events of every widget."""
-
-    PAD = 26
-
-    def __init__(self, window: QWidget, pixmaps: list[QPixmap], count: int, at: QPoint):
-        super().__init__(window)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAttribute(Qt.WA_NoSystemBackground)
-        self._pix, self._count = pixmaps[:3], count
-        self.resize(THUMB_W + 2 * self.PAD, THUMB_H + 2 * self.PAD)
-        self._target = self._pos = QPointF(at)
-        self._tilt = 0.0
-        self._scale, self._opacity = 0.6, 0.0
-        self._in = True                                 # False once released: shrink and fade out
-        self._frame = QTimer(self, interval=16)
-        self._frame.timeout.connect(self._step)
-        self._away = QTimer(self, singleShot=True, interval=80)     # the cursor left the window
-        self._away.timeout.connect(self.hide)
-        self._place()
-        self.show()
-        self.raise_()
-        self._frame.start()
-        QApplication.instance().installEventFilter(self)
-
-    def finish(self) -> None:
-        QApplication.instance().removeEventFilter(self)
-        self._in = False
-
-    def eventFilter(self, obj, ev):
-        t = ev.type()
-        if t in (QEvent.DragEnter, QEvent.DragMove) and isinstance(obj, QWidget) and obj.window() is self.parent():
-            self._away.stop()
-            self._target = QPointF(obj.mapTo(self.parent(), ev.position().toPoint()))
-            if not self.isVisible():
-                self._pos = self._target
-                self.show()
-        elif t == QEvent.DragLeave:
-            self._away.start()
-        return False
-
-    def _step(self) -> None:
-        d = self._target - self._pos
-        self._pos += d * 0.45
-        self._tilt += (max(-14.0, min(14.0, d.x() * 0.5)) - self._tilt) * 0.25
-        if self._in:
-            self._scale += (1.0 - self._scale) * 0.3
-            self._opacity += (1.0 - self._opacity) * 0.3
-        else:
-            self._scale += (0.5 - self._scale) * 0.3
-            self._opacity -= 0.16
-            if self._opacity <= 0:
-                self._frame.stop()
-                self.deleteLater()
-                return
-        self._place()
-        self.update()
-
-    def _place(self) -> None:
-        self.move(round(self._pos.x() - self.width() / 2), round(self._pos.y() - self.PAD - THUMB_H * 0.3))
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.setOpacity(max(0.0, min(1.0, self._opacity)))
-        p.translate(self.width() / 2, self.PAD + THUMB_H * 0.3)        # pivot at the cursor
-        p.scale(self._scale, self._scale)
-        p.rotate(self._tilt)
-        card = QRectF(-THUMB_W / 2, -THUMB_H * 0.3, THUMB_W, THUMB_H)
-        for i in reversed(range(min(self._count, 3))):
-            p.save()
-            p.rotate(i * 6)
-            p.translate(i * 4, i * 2)
-            for k in range(4):                          # soft shadow
-                shade = QColor(0, 0, 0, 14)
-                p.setPen(Qt.NoPen)
-                p.setBrush(shade)
-                p.drawRoundedRect(card.adjusted(-k + 2, -k + 4, k + 2, k + 5), 5 + k, 5 + k)
-            p.setBrush(QColor("white"))
-            p.setPen(QPen(QColor(0, 0, 0, 60), 1))
-            p.drawRoundedRect(card, 4, 4)
-            if i < len(self._pix):
-                p.drawPixmap(_fit(self._pix[i], card), self._pix[i], QRectF(self._pix[i].rect()))
-            p.restore()
-        if self._count > 1:
-            text = str(self._count)
-            w = 22 if len(text) < 2 else 30
-            badge = QRectF(card.right() - w / 2 - 2, card.top() - 9, w, 20)
-            p.setPen(QPen(QColor("white"), 2))
-            p.setBrush(QColor(ACCENT))
-            p.drawRoundedRect(badge, 10, 10)
-            f = p.font()
-            f.setBold(True)
-            p.setFont(f)
-            p.setPen(QColor("white"))
-            p.drawText(badge, Qt.AlignCenter, text)
 
 
 class _ShiftDelegate(QStyledItemDelegate):
@@ -315,7 +204,7 @@ class GroupList(QListWidget):
         GroupList.drag = {"pages": pages, "pix": pix}
         self._own = {self.row(it) for it in items}
         self.viewport().update()
-        ghost = DragGhost(self.window(), [pix[it.data(Qt.UserRole)] for it in items], len(pages),
+        ghost = PageGhost(self.window(), [pix[it.data(Qt.UserRole)] for it in items], len(pages),
                           self.viewport().mapTo(self.window(), self._press))
         self.drag_state.emit(True)
         try:
@@ -454,7 +343,7 @@ class GroupList(QListWidget):
             if j < len(pages) and pages[j] in pix:
                 p.save()
                 p.setOpacity(self._gap_alpha * 0.45)
-                p.drawPixmap(_fit(pix[pages[j]], r.adjusted(3, 3, -3, -3)), pix[pages[j]], QRectF(pix[pages[j]].rect()))
+                p.drawPixmap(fit_pixmap(pix[pages[j]], r.adjusted(3, 3, -3, -3)), pix[pages[j]], QRectF(pix[pages[j]].rect()))
                 p.restore()
             pen = QPen(line, 2)
             pen.setDashPattern([3.0, 2.5])
